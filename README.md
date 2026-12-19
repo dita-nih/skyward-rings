@@ -1,64 +1,86 @@
-# SKYWARD RINGS
+# SKYWARD AERION
 
 [![make.fun bounty](https://make.fun/badge/best-flight-game-20261219-1200.svg)](https://make.fun/bounty/best-flight-game-20261219-1200)
 [![rank](https://make.fun/badge/best-flight-game-20261219-1200/dita-nih/skyward-rings/rank.svg)](https://make.fun/bounty/best-flight-game-20261219-1200)
 [![reward](https://make.fun/badge/best-flight-game-20261219-1200/dita-nih/skyward-rings/reward.svg)](https://make.fun/bounty/best-flight-game-20261219-1200)
 
-**SKYWARD RINGS — Sunset Flight Adventure · Chase-View Ring Racing over Coast, Peaks & Night Cities, 6 Missions, Real Stall & Landing Grades, Fuel, Wind, Storms, Upgrades & S-Grade Runs**
+**SKYWARD AERION — Golden-Hour Chase Flight · 8 Missions over Coast, Storm & Night City, Real Stall & Spin Recovery, Flaps, Crosswind Landings, ILS Glidepath & S-Grade Mastery**
 
 A complete original flight game built for the make.fun bounty
 [Make the best flight game](https://make.fun/bounty/best-flight-game-20261219-1200).
 
 ## The game
 
-You fly a little red prop plane from a chase camera over a living coastline —
-sparkling sea, sandy shore, a river, patchwork fields, a glowing city, and
-snow-capped peaks. Take off from Runway A, thread a course of golden rings in
-order, grab fuel stars, dodge the control tower, then grease the landing on
-Runway B for an S grade.
+You fly the Aerion, a crimson-and-gold prop plane, from a true perspective
+chase camera over a living island: a glittering sea with a sun path, sandy
+shore, a winding river, patchwork fields, a window-lit coastal city, and
+snow-capped peaks in haze. Take off from Runway 01, thread a course of giant
+golden rings in order, then ride the ILS needles onto Runway 03 and grease
+the landing for an S grade.
 
-- **6 missions**: First Flight (day), Golden Coast (sunset), Night Lights,
-  Storm Run (rain + crosswinds), The High Peaks, and the Festival Final with
-  fireworks.
-- **Real flight feel**: lift from airspeed, drag, banking turns, stall with
-  nose-drop, ground effect, wind drift, storm turbulence, fuel burn and a
-  limited boost.
-- **Scoring**: ring centre bonuses, PERFECT rings, combos, near misses,
-  landing grades S/A/B/C from touchdown rate, alignment and centreline,
-  time and hull bonuses, 1–3 stars per mission.
-- **Progression**: star bank, hangar upgrades (engine, tank, wings),
-  achievements, best scores, and three difficulties (Calm / Breezy / Storm).
-- **Full HUD**: altitude (ft), speed (kt), heading with compass strip,
-  vertical speed, fuel, hull, throttle, boost, artificial horizon, course
-  minimap, and a next-ring pointer with distance.
-- **Sound**: fully procedural WebAudio — engine, wind, chimes, thuds. No
-  audio files, no network requests, everything vendored under `game/`.
+- **8 missions**: Dawn Patrol (tutorial), Golden Coast (sunset), Night
+  Lights (city + ILS), Storm Run (rain, gusts, hard crosswind), High Peaks,
+  Canyon Slalom, Festival Final (fireworks), and the S-Grade Exam.
+- **Real flight feel**: lift from angle of attack, drag, banking turns,
+  stall with nose-drop, spin with nose-down recovery, flaps, gear, trim,
+  ground effect, wind with gusts and turbulence, crosswind crab, fuel burn
+  and a limited boost.
+- **Scoring**: PERFECT ring centres, decaying combos, near-miss and
+  low-pass bonuses, tower shaves, landing grades S/A/B/C/D from sink rate,
+  alignment, centreline, speed and bounces — crosswind mastery earns style
+  points back. 1–3 stars per mission.
+- **Progression**: star bank, hangar upgrades (engine, tank, wings, prop),
+  14 achievements, best scores, three difficulties (Calm / Breezy / Storm),
+  saved locally.
+- **Instruments**: lit round gauges (airspeed, attitude, altimeter, VSI),
+  compass tape, throttle/boost/fuel/hull bars, flap and gear lights, course
+  minimap, and ILS localizer/glideslope needles on final approach.
 
 ## Controls
 
 | Input | Action |
 |---|---|
-| ↑ / W, ↓ / S | pitch up / down |
-| ← / A, → / D | bank left / right |
-| + / − (or Shift / Ctrl) | throttle |
+| ↑ / ↓ | pitch (climb / dive) |
+| ← / → or A / D | roll / bank |
+| W / S or + / − | throttle |
 | SPACE | boost |
-| Mouse | steer (move to bank and pitch) |
+| F | flaps (cycle) |
+| G | gear up/down |
+| Mouse | steer |
 | P | pause |
 | R | restart mission |
 | M | mute |
 | ENTER | confirm / take off |
-| G / U (title) | difficulty / hangar upgrades |
+| H | hangar (on title screen) |
+| ESC | back / title |
 
-## Running it
+## Run it
 
-The game is static files under `game/` — serve the folder with any static
-server, e.g. `node serve.ts`, then open the local address it prints.
+Static files only — no build step, no network requests. Serve `game/` with
+any static server and open it in desktop Chrome:
 
-The make.fun entry program is `main.ts` (Node 22): it copies `game/` and
-`screenshots/` to `/output` (or `MAKEFUN_OUTPUT_DIR`) and writes
-`dossier.json` with the vendored library in `vendor/makefun-game.ts`.
+```sh
+node serve.ts            # http://localhost:8080
+```
 
-## Deterministic screenshots
+The entry program `main.ts` (Node 22, standard library only) copies `game/`
+and `screenshots/` to `/output` (or `MAKEFUN_OUTPUT_DIR`) and writes
+`dossier.json` with the vendored make.fun builder:
 
-`game/index.html?shot=cover|flight|night|win&seed=1` stages real simulated
-flight (autopilot-driven engine states) for the four entry screenshots.
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+node tests/run-tests.mjs   # physics, scoring, determinism, reproducibility
+```
+
+## Layout
+
+- `game/src/rng.js` — seeded randomness and math helpers
+- `game/src/world.js` — island terrain, runways, ring courses, 8 missions
+- `game/src/engine.js` — deterministic flight model, scoring, autopilot
+- `game/src/render.js` — perspective renderer, HUD, screens
+- `game/src/audio.js` — procedural WebAudio (engine, wind, chimes)
+- `game/src/main.js` — screens, input, particles, save data, shot staging
+- `main.ts` — make.fun hand-in program; `vendor/makefun-game.ts` — kit copy
+- `screenshots/` — four real captures (`?shot=cover|flight|night|win&seed=1`)
+
+MIT licensed — see `LICENSE`.
