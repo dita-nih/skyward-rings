@@ -1,198 +1,262 @@
-// SKYWARD RINGS world: seeded terrain (coast, sea, peaks, city, fields, river),
-// runways, ring courses and the six-mission campaign definition.
+// SKYWARD AERION — the island world: analytic terrain, two runways, a lit
+// coastal city, ring courses and the eight-mission campaign. Pure functions
+// of position and seed; the renderer and the flight engine share this map.
 
-import { mulberry32, hash2, clamp, lerp, smoothNoise } from './rng.js';
+import { clamp, lerp, smoothstep, fbm, hash2, mulberry32, wrapAngle } from './rng.js';
 
-export const WORLD_SEED = 20261219;
+export const WORLD_SEED = 20261220;
+
+// The island runs south->north (+z). Sea lies west of the coastline, the
+// city sits mid-island on the shore, snow peaks guard the north-east.
+export const RUNWAY_A = { x: -200, z: -2600, heading: 0.12, length: 980, width: 52, elev: 16, name: '01' };
+export const RUNWAY_B = { x: 1500, z: 3300, heading: 0.48, length: 1040, width: 56, elev: 22, name: '03' };
+export const CITY = { x: 450, z: 2450, r: 950 };
+export const TOWER = { x: 620, z: 2050, h: 165, r: 16 };
+export const LIGHTHOUSE = { x: -1750, z: 2400, h: 74, r: 12 };
 
 export const PEAKS = [
-  { x: -1800, z: 11500, h: 640, r: 2100 },
-  { x: 600, z: 12800, h: 760, r: 2400 },
-  { x: 2600, z: 11200, h: 560, r: 1900 },
-  { x: -900, z: 14200, h: 820, r: 2600 },
-  { x: 1800, z: 14800, h: 690, r: 2200 },
-  { x: -3200, z: 9000, h: 430, r: 1700 },
-  { x: 3400, z: 8600, h: 390, r: 1600 },
-  { x: -2600, z: 5200, h: 240, r: 1400 },
-  { x: 3000, z: 3600, h: 210, r: 1300 },
+  { x: 3400, z: 5200, h: 980, r: 1900 },
+  { x: 4400, z: 3400, h: 760, r: 1500 },
+  { x: 2600, z: 6600, h: 860, r: 1700 },
+  { x: 5200, z: 6000, h: 640, r: 1300 },
+  { x: 1800, z: 5600, h: 520, r: 1100 },
+  { x: -3200, z: 6800, h: 420, r: 1200 },
 ];
 
-export const CITY = { x: 1500, z: 4600, r: 950 };
-export const RUNWAY_A = { x: 0, z: 0, heading: 0, length: 900, width: 46, elev: 14 };
-export const TOWER = { x: 2100, z: 5300, h: 150, r: 14 };
-
+// Winding coastline: x of the shoreline at a given z.
 export function coastX(z) {
-  return -700 + 320 * Math.sin(z * 0.00035) + 140 * Math.sin(z * 0.0011 + 1.7);
+  return -1500 + 420 * Math.sin(z * 0.00035 + 1.2) + 180 * Math.sin(z * 0.0011);
 }
 
+// The river snakes from the peaks down to the sea near the city.
 export function riverX(z) {
-  return 950 + 380 * Math.sin(z * 0.00055 + 0.4);
+  return 1400 + 700 * Math.sin(z * 0.0006 - 0.6) - z * 0.16;
 }
 
-function rawHeight(x, z) {
+function runwayLocalRaw(rw, x, z) {
+  const fx = Math.sin(rw.heading), fz = Math.cos(rw.heading);
+  const dx = x - rw.x, dz = z - rw.z;
+  return { along: dx * fx + dz * fz, across: dx * fz - dz * fx };
+}
+
+// Terrain height in metres. Sea floor slopes away west of the coast; the
+// city shelf and both runway pads are flattened so landings read cleanly.
+export function terrainHeight(x, z) {
   const cx = coastX(z);
-  if (x < cx - 60) return -9 + smoothNoise(x, z, 900, 7) * 3; // sea bed
-  let h = 14 + smoothNoise(x, z, 1500, 11) * 26 + smoothNoise(x, z, 420, 13) * 9;
-  for (const p of PEAKS) {
-    const dx = x - p.x, dz = z - p.z;
-    const d2 = dx * dx + dz * dz;
-    const r2 = p.r * p.r;
-    if (d2 < r2 * 2.2) h += p.h * Math.exp(-d2 / (r2 * 0.55));
+  const shore = x - cx; // >0 inland
+  let h;
+  if (shore < 0) {
+    h = -6 - Math.min(60, -shore * 0.05) + fbm(x, z, 900, 31) * 3;
+  } else {
+    h = 4 + smoothstep(0, 700, shore) * 26;
+    h += (fbm(x, z, 1500, 11) - 0.5) * 46 * smoothstep(60, 500, shore);
+    h += (fbm(x, z, 420, 23) - 0.5) * 14 * smoothstep(30, 300, shore);
+    for (const p of PEAKS) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < p.r * 1.6) {
+        const t = Math.max(0, 1 - d / p.r);
+        h += p.h * t * t * (0.75 + 0.45 * fbm(x, z, 500, 41));
+      }
+    }
+    // River carve.
+    const rd = Math.abs(x - riverX(z));
+    if (z > -800 && z < 6800) h -= 9 * Math.exp(-(rd * rd) / (2 * 70 * 70));
+    // City shelf.
+    const cd = Math.hypot(x - CITY.x, z - CITY.z);
+    h = lerp(18, h, smoothstep(CITY.r * 0.55, CITY.r * 1.25, cd));
   }
-  const dc = Math.hypot(x - CITY.x, z - CITY.z);
-  if (dc < CITY.r + 500) h = lerp(12, h, clamp((dc - CITY.r * 0.55) / 500, 0, 1));
-  const dr = Math.abs(x - riverX(z));
-  if (dr < 130 && x > cx) h = lerp(4, h, clamp((dr - 40) / 90, 0, 1));
-  const beach = clamp((x - (cx - 60)) / 160, 0, 1);
-  return lerp(1.5, h, beach);
-}
-
-const flatSpots = [
-  { x: RUNWAY_A.x, z: RUNWAY_A.z + 450, r: 800, h: RUNWAY_A.elev },
-];
-
-export function terrainHeight(x, z, extraFlats = []) {
-  let h = rawHeight(x, z);
-  for (const f of flatSpots) {
-    const d = Math.hypot(x - f.x, z - f.z);
-    if (d < f.r) h = lerp(f.h, h, clamp((d - f.r * 0.45) / (f.r * 0.55), 0, 1));
-  }
-  for (const f of extraFlats) {
-    const d = Math.hypot(x - f.x, z - f.z);
-    if (d < f.r) h = lerp(f.h, h, clamp((d - f.r * 0.45) / (f.r * 0.55), 0, 1));
+  // Runway pads (blend radius keeps a smooth apron).
+  for (const rw of [RUNWAY_A, RUNWAY_B]) {
+    const loc = runwayLocalRaw(rw, x, z);
+    const dAlong = Math.max(0, Math.abs(loc.along) - rw.length / 2);
+    const dAcross = Math.max(0, Math.abs(loc.across) - rw.width / 2);
+    const d = Math.hypot(dAlong, dAcross);
+    h = lerp(rw.elev, h, smoothstep(0, 260, d));
   }
   return h;
 }
 
+// Surface kind drives both colour and (for water) crash handling.
 export function terrainKind(x, z, h) {
-  if (x < coastX(z) - 40) return 'sea';
-  if (h < 3.2) return 'sand';
-  if (Math.abs(x - riverX(z)) < 46) return 'river';
-  if (Math.hypot(x - CITY.x, z - CITY.z) < CITY.r * 0.92) return 'city';
-  if (h > 400) return 'snow';
+  if (h <= 0.4) return 'sea';
+  if (onRunway(RUNWAY_A, x, z, 8) || onRunway(RUNWAY_B, x, z, 8)) return 'runway';
+  const shore = x - coastX(z);
+  if (shore < 90) return 'sand';
+  const cd = Math.hypot(x - CITY.x, z - CITY.z);
+  if (cd < CITY.r * 0.92) return 'city';
+  if (h > 430) return 'snow';
   if (h > 210) return 'rock';
-  const block = hash2(Math.floor(x / 750), Math.floor(z / 750), 31);
-  if (block > 0.72) return 'wheat';
-  if (block > 0.5) return 'field';
-  if (block > 0.34) return 'meadow';
-  return 'forest';
+  const rd = Math.abs(x - riverX(z));
+  if (z > -800 && z < 6800 && rd < 46) return 'river';
+  const patch = fbm(x, z, 620, 53);
+  if (patch > 0.62) return 'forest';
+  if (patch < 0.34) return 'field';
+  return 'grass';
 }
 
+export function runwayLocal(rw, x, z) { return runwayLocalRaw(rw, x, z); }
+
+export function onRunway(rw, x, z, pad = 0) {
+  const loc = runwayLocalRaw(rw, x, z);
+  return Math.abs(loc.along) <= rw.length / 2 + pad && Math.abs(loc.across) <= rw.width / 2 + pad;
+}
+
+// ---------------------------------------------------------------------------
+// Campaign: eight sorties, each with its own light, weather and par score.
+// ---------------------------------------------------------------------------
 export const MISSIONS = [
-  { id: 1, name: 'First Flight', theme: 'day', rings: 5, time: 260, wind: 2, windDir: 0.6, turb: 0.1, courseBias: 500, altBase: 150, blurb: 'A gentle hop over the fields. Learn the rings, grease the landing.' },
-  { id: 2, name: 'Golden Coast', theme: 'sunset', rings: 7, time: 280, wind: 4, windDir: 2.4, turb: 0.18, courseBias: -650, altBase: 170, blurb: 'Chase the sun down the shoreline. The sea turns to gold below you.' },
-  { id: 3, name: 'Night Lights', theme: 'night', rings: 8, time: 300, wind: 3, windDir: 4.2, turb: 0.12, courseBias: 900, altBase: 190, blurb: 'The city glows, the runway lights beckon. Instruments bright, eyes sharp.' },
-  { id: 4, name: 'Storm Run', theme: 'storm', rings: 9, time: 300, wind: 10, windDir: 5.3, turb: 1, courseBias: -200, altBase: 210, blurb: 'Crosswinds and rain. Hold your line, mind the gusts, land it anyway.' },
-  { id: 5, name: 'The High Peaks', theme: 'morning', rings: 10, time: 330, wind: 6, windDir: 1.1, turb: 0.35, courseBias: 0, altBase: 330, blurb: 'Thread the passes between snow peaks. Thin air, tall rings, no shortcuts.' },
-  { id: 6, name: 'Festival Final', theme: 'festival', rings: 12, time: 360, wind: 5, windDir: 3.3, turb: 0.25, courseBias: -350, altBase: 200, blurb: 'Fireworks over the coast for the finale. Twelve rings, one perfect landing.' },
+  { id: 0, name: 'DAWN PATROL', theme: 'dawn', rings: 6, time: 300, wind: 2.5, windDir: 0.7, par: [1400, 2300, 3200],
+    blurb: 'First light over the bay. Learn the Aerion: climb, thread six easy rings, grease the landing at 03.' },
+  { id: 1, name: 'GOLDEN COAST', theme: 'golden', rings: 8, time: 300, wind: 4, windDir: 1.1, par: [2000, 3200, 4400],
+    blurb: 'Sunset along the shore. Chase the glitter path, bank through the coast rings and bring her home glowing.' },
+  { id: 2, name: 'NIGHT LIGHTS', theme: 'night', rings: 8, time: 320, wind: 3, windDir: 2.2, par: [2100, 3400, 4700],
+    blurb: 'The city is a carpet of lamps. Fly the dark course and ride the ILS needles onto the lit runway.' },
+  { id: 3, name: 'STORM RUN', theme: 'storm', rings: 9, time: 300, wind: 11, windDir: 2.9, par: [2300, 3700, 5100],
+    blurb: 'Rain, gusts and a hard crosswind. Crab into the rings, mind the turbulence, land sideways-true.' },
+  { id: 4, name: 'HIGH PEAKS', theme: 'peaks', rings: 9, time: 330, wind: 6, windDir: 0.4, par: [2400, 3900, 5400],
+    blurb: 'Thread the snow gaps between the great peaks. Thin air, long glides, no room for a lazy turn.' },
+  { id: 5, name: 'CANYON SLALOM', theme: 'golden', rings: 11, time: 300, wind: 5, windDir: 1.6, par: [2800, 4500, 6200],
+    blurb: 'Low and fast down the river canyon. Eleven tight rings, near-miss bonuses for the brave.' },
+  { id: 6, name: 'FESTIVAL FINAL', theme: 'festival', rings: 10, time: 320, wind: 4.5, windDir: 2.5, par: [2700, 4400, 6100],
+    blurb: 'Fireworks over the harbour. A victory lap through the whole island under bursting colour.' },
+  { id: 7, name: 'S-GRADE EXAM', theme: 'dawn', rings: 12, time: 300, wind: 8, windDir: 3.4, par: [3400, 5400, 7400],
+    blurb: 'The examiner watches: twelve rings, a crosswind, and only an S landing earns the third star.' },
 ];
 
 export const DIFFICULTIES = {
-  calm: { label: 'Calm', windMul: 0.5, timeMul: 1.25, scoreMul: 1, turbMul: 0.5 },
-  breezy: { label: 'Breezy', windMul: 1, timeMul: 1, scoreMul: 1.25, turbMul: 1 },
-  storm: { label: 'Storm', windMul: 1.6, timeMul: 0.9, scoreMul: 1.6, turbMul: 1.7 },
+  calm: { label: 'CALM', windScale: 0.55, gustScale: 0.4, scoreScale: 1, fuelScale: 1.15 },
+  breezy: { label: 'BREEZY', windScale: 1, gustScale: 1, scoreScale: 1.15, fuelScale: 1 },
+  storm: { label: 'STORM', windScale: 1.5, gustScale: 1.7, scoreScale: 1.35, fuelScale: 0.9 },
 };
 
-// Build a deterministic ring course for a mission: rings snake north from runway A,
-// the destination runway B sits beyond the last ring, aligned with the final leg.
+// A ring course is a smooth ribbon of waypoints from Runway A, out over the
+// mission's showcase terrain, and back to a final approach at Runway B.
 export function buildCourse(mission, seed) {
-  const rng = mulberry32(seed * 7919 + mission.id * 104729);
-  const rings = [];
-  let x = 0, z = 1600, alt = mission.altBase;
-  let heading = 0;
-  for (let i = 0; i < mission.rings; i++) {
-    const leg = 1250 + rng() * 550;
-    heading += (rng() - 0.5) * 0.85;
-    // Steer back toward the themed corridor (coast, city, peaks) so the
-    // course scenery matches the mission's story.
-    heading += clamp((mission.courseBias - x) * 0.00035, -0.25, 0.25);
-    heading = clamp(heading, -0.75, 0.75);
-    x += Math.sin(heading) * leg;
-    x += (mission.courseBias - x) * 0.3;
-    z += Math.cos(heading) * leg;
-    x = clamp(x, -2600, 2800);
-    alt = clamp(alt + (rng() - 0.45) * 130, 110, mission.id === 5 ? 560 : 380);
-    const ground = terrainHeight(x, z);
-    const y = Math.max(ground + 90, alt);
-    rings.push({ x, y, z, r: 27, heading, passed: false, star: i % 2 === 1 });
-  }
-  const last = rings[rings.length - 1];
-  const bz = last.z + 2300;
-  const bx = clamp(last.x + Math.sin(last.heading) * 400, -2200, 2400);
-  const runwayB = { x: bx, z: bz, heading: last.heading, length: 950, width: 46, elev: 16 };
-  const bfx = Math.sin(runwayB.heading), bfz = Math.cos(runwayB.heading);
-  // Flatten the field and a gentle approach corridor so final approach is flyable.
-  const flats = [
-    { x: bx, z: bz, r: 850, h: runwayB.elev },
-    { x: bx - bfx * 700, z: bz - bfz * 700, r: 780, h: runwayB.elev + 8 },
-    { x: bx - bfx * 1500, z: bz - bfz * 1500, r: 800, h: runwayB.elev + 26 },
-  ];
-  // Re-seat ring altitudes above the flattened destination area.
-  for (const r of rings) r.y = Math.max(r.y, terrainHeight(r.x, r.z, flats) + 85);
-  return { rings, runwayB, flats };
-}
+  const m = MISSIONS[mission] || MISSIONS[0];
+  const rnd = mulberry32(seed * 7919 + mission * 131 + 17);
+  const themeAnchors = {
+    dawn: [[-900, 150, -900], [200, 210, 100], [600, 260, 800], [-100, 300, 1250]],
+    golden: [[-2100, 170, -600], [-2400, 220, 700], [-1400, 260, 1500], [-100, 300, 1250]],
+    night: [[-600, 240, -700], [500, 280, 500], [850, 250, 1100], [100, 320, 1200]],
+    storm: [[-1300, 200, -800], [-200, 300, 400], [1000, 260, 1100], [150, 340, 1250]],
+    peaks: [[600, 420, -600], [2200, 620, 700], [3000, 760, 1900], [2450, 620, 2750]],
+    festival: [[-1600, 230, -500], [-400, 300, 700], [800, 320, 1300], [150, 350, 1250]],
+  };
+  const anchors = themeAnchors[m.theme] || themeAnchors.dawn;
+  const pts = [];
+  const a = RUNWAY_A, b = RUNWAY_B;
+  pts.push({ x: a.x + Math.sin(a.heading) * 1500, y: a.elev + 150, z: a.z + Math.cos(a.heading) * 1500 });
+  for (const [x, y, z] of anchors) pts.push({ x, y, z });
+  // Approach gate: aligned with Runway B, 1600 m out on the glidepath.
+  const fx = Math.sin(b.heading), fz = Math.cos(b.heading);
+  pts.push({ x: b.x - fx * 1900, y: b.elev + 190, z: b.z - fz * 1900 });
+  pts.push({ x: b.x - fx * 900, y: b.elev + 95, z: b.z - fz * 900 });
 
-export function buildCity() {
-  const rng = mulberry32(WORLD_SEED ^ 0x51ab);
-  const buildings = [];
-  for (let i = 0; i < 150; i++) {
-    const a = rng() * Math.PI * 2;
-    const d = Math.sqrt(rng()) * CITY.r * 0.88;
-    const x = CITY.x + Math.cos(a) * d;
-    const z = CITY.z + Math.sin(a) * d;
-    const tall = d < CITY.r * 0.4;
-    buildings.push({
-      x, z,
-      w: 26 + rng() * 30,
-      d: 26 + rng() * 30,
-      h: tall ? 45 + rng() * 55 : 14 + rng() * 30,
-      tone: rng(),
+  // Smooth the ribbon (two averaging passes) so gate headings swing
+  // gradually instead of snapping at anchor corners.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i < pts.length - 1; i++) {
+      pts[i] = {
+        x: (pts[i - 1].x + pts[i].x * 2 + pts[i + 1].x) / 4,
+        y: (pts[i - 1].y + pts[i].y * 2 + pts[i + 1].y) / 4,
+        z: (pts[i - 1].z + pts[i].z * 2 + pts[i + 1].z) / 4,
+      };
+    }
+  }
+
+  // Resample the ribbon into `rings` evenly spaced gates with seeded sway.
+  const rings = [];
+  const totalSegs = pts.length - 1;
+  for (let i = 0; i < m.rings; i++) {
+    const t = (i + 0.5) / m.rings;
+    const segF = t * totalSegs;
+    const seg = Math.min(totalSegs - 1, Math.floor(segF));
+    const ft = segF - seg;
+    const p0 = pts[seg], p1 = pts[seg + 1];
+    const sway = (rnd() - 0.5) * 150;
+    const dirx = p1.x - p0.x, dirz = p1.z - p0.z;
+    const dl = Math.hypot(dirx, dirz) || 1;
+    const x = lerp(p0.x, p1.x, ft) + (-dirz / dl) * sway;
+    const z = lerp(p0.z, p1.z, ft) + (dirx / dl) * sway;
+    let y = lerp(p0.y, p1.y, ft) + (rnd() - 0.5) * 46;
+    y = Math.max(y, terrainHeight(x, z) + 55);
+    rings.push({
+      x, y, z,
+      heading: Math.atan2(dirx, dirz),
+      radius: mission === 5 ? 24 : 30,
+      state: 'open', // open | passed | perfect | missed
+      flash: 0,
     });
   }
-  buildings.sort((a, b) => b.h - a.h);
-  return buildings;
+  return { rings, runwayA: RUNWAY_A, runwayB: RUNWAY_B, mission: m };
 }
 
+// City blocks: seeded grid of towers inside CITY, taller near the centre.
+export function buildCity() {
+  const rnd = mulberry32(4242);
+  const blocks = [];
+  const step = 150;
+  for (let gx = -7; gx <= 7; gx++) {
+    for (let gz = -7; gz <= 7; gz++) {
+      const x = CITY.x + gx * step + (rnd() - 0.5) * 40;
+      const z = CITY.z + gz * step + (rnd() - 0.5) * 40;
+      const d = Math.hypot(x - CITY.x, z - CITY.z);
+      if (d > CITY.r * 0.88) continue;
+      if (rnd() < 0.22) continue; // parks and plazas
+      let h = 26 + rnd() * 60 + Math.max(0, 90 * (1 - d / CITY.r)) * rnd();
+      // Obstacle clearance: a clear zone on the Runway 03 approach axis,
+      // with towers beside it height-capped on a shallow slope, so the
+      // glidepath stays flyable between the rooftops.
+      const loc = runwayLocalRaw(RUNWAY_B, x, z);
+      if (loc.along > -2600 && loc.along < 300) {
+        if (Math.abs(loc.across) < 140) continue;
+        if (Math.abs(loc.across) < 360) h = Math.min(h, 14 + Math.max(0, -loc.along - 250) * 0.034);
+      }
+      blocks.push({ x, z, w: 52 + rnd() * 44, dpt: 52 + rnd() * 44, h, seed: (rnd() * 1e9) | 0 });
+    }
+  }
+  return blocks;
+}
+
+// Tree clusters scattered over forest patches (deterministic lattice).
 export function buildTrees() {
-  const rng = mulberry32(WORLD_SEED ^ 0x77c3);
   const trees = [];
-  let guard = 0;
-  while (trees.length < 520 && guard++ < 6000) {
-    const x = -3400 + rng() * 7200;
-    const z = -600 + rng() * 15000;
-    const h = terrainHeight(x, z);
-    const kind = terrainKind(x, z, h);
-    if (kind !== 'forest' && kind !== 'meadow') continue;
-    trees.push({ x, z, h, s: 0.8 + rng() * 0.9, tone: rng() });
+  const step = 95;
+  for (let gx = -60; gx <= 70; gx++) {
+    for (let gz = -45; gz <= 85; gz++) {
+      const x = gx * step + hash2(gx, gz, 77) * 60;
+      const z = gz * step + hash2(gx, gz, 78) * 60;
+      const h = terrainHeight(x, z);
+      if (h <= 2 || h > 300) continue;
+      if (terrainKind(x, z, h) !== 'forest') continue;
+      if (hash2(gx, gz, 79) < 0.45) continue;
+      trees.push({ x, z, y: h, s: 0.8 + hash2(gx, gz, 80) * 0.9 });
+    }
   }
   return trees;
 }
 
+// Drifting cloud puffs at cruising altitude.
 export function buildClouds() {
-  const rng = mulberry32(WORLD_SEED ^ 0x2f9d);
+  const rnd = mulberry32(991);
   const clouds = [];
   for (let i = 0; i < 46; i++) {
     clouds.push({
-      x: -4500 + rng() * 9000,
-      z: -1000 + rng() * 16000,
-      y: 520 + rng() * 320,
-      s: 180 + rng() * 320,
-      tone: rng(),
+      x: -5200 + rnd() * 10800, z: -4200 + rnd() * 11800,
+      y: 480 + rnd() * 340, r: 260 + rnd() * 420, seed: (rnd() * 1e9) | 0,
     });
   }
   return clouds;
 }
 
-export function runwayLocal(runway, x, z) {
-  // Returns along-track (0 at threshold, +length at far end) and lateral offset.
-  const dx = x - runway.x, dz = z - runway.z;
-  const fx = Math.sin(runway.heading), fz = Math.cos(runway.heading);
-  const along = dx * fx + dz * fz;
-  const lateral = dx * fz - dz * fx;
-  return { along, lateral };
+// A few seeded birds circling thermals near the coast.
+export function buildBirds() {
+  const rnd = mulberry32(31337);
+  const birds = [];
+  for (let i = 0; i < 9; i++) {
+    birds.push({ cx: -1200 + rnd() * 2600, cz: -1500 + rnd() * 5200, cy: 190 + rnd() * 160, r: 90 + rnd() * 140, sp: 0.25 + rnd() * 0.3, ph: rnd() * 6.28 });
+  }
+  return birds;
 }
 
-export function onRunway(runway, x, z, pad = 0) {
-  const { along, lateral } = runwayLocal(runway, x, z);
-  return along >= -pad && along <= runway.length + pad && Math.abs(lateral) <= runway.width / 2 + pad;
-}
+export { wrapAngle };
